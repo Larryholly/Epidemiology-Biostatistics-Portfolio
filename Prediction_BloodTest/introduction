@@ -1,0 +1,43 @@
+Can we screen for diabetes without a blood test?
+
+Two models to compare:
+Screening model (no labs): age, sex, BMI, waist/hip, blood pressure, family history (father_diabetes, mother_diabetes, ...), 
+physical activity, diet, sleep, smoking/alcohol, 
+income, food_access_score, walkability_score, gestational_diabetes_history, pcos_status.
+labs: add lipids (HDL, triglycerides), liver enzymes (ALT, GGT), kidney markers
+
+Methods: 
+Logistic regression 
+Modeling in R (tidymodels makes this clean):
+Split the data 80/20 and use cross-validation on the training set.
+Metrics: ROC AUC, plus sensitivity and specificity. For screening, missing a diabetic matters more than a false alarm. Check class balance with table(df$diabetes_status) first, and look at precision-recall if diabetes is rare.
+Interpretation: variable importance or SHAP values to show which factors drive the risk.
+
+
+Results:
+Diabetes prevalence in the test set was approximately 28%. Both models showed good discrimination:
+the baseline model achieved an AUC of 0.773 (95% CI 0.767–0.779) and the screened model with 
+laboratory markers achieved 0.776 (95% CI 0.770–0.782). Although the improvement was statistically significant (ΔAUC = 0.003, 95% CI 0.002–0.004; DeLong p < 0.001),
+it was minimal in magnitude. Overall accuracy was similar (Brier score 0.155 vs 0.154; no-skill reference 0.201), corresponding to roughly a 23% reduction in prediction error for both models.
+Both models showed reasonable calibration, with modest underestimation at the lowest and highest risk levels and slight overestimation in the middle range.
+At the optimal threshold, sensitivity and specificity were 63.9% and 79.1% for the baseline model and 63.8% and 80.1% for the screened model; achieving 80% sensitivity reduced specificity to approximately 55%.
+These findings suggest that laboratory markers added little predictive value beyond routinely collected demographic, lifestyle, and anthropometric information.
+
+
+Results after spline
+** splines as a sensitivity analysis that slightly improved high-end calibration. That rounds out your evaluation.
+
+Modeling age and BMI with natural splines modestly improved calibration among the 
+highest-risk individuals (top decile: predicted 0.75 vs observed 0.82, compared with 0.71 vs 0.83 for the linear model), 
+but did not improve discrimination (AUC 0.773 vs 0.776). Both models underestimated risk in the lowest deciles, where observed prevalence remained approximately 11% 
+despite predicted risks of 3–8%, suggesting a residual baseline risk not captured by the available predictors.
+
+Conclusion paragraph
+
+
+This analysis suggests that diabetes risk can be screened effectively without a blood test.
+A model using only demographic, lifestyle, and anthropometric information achieved good discrimination (AUC 0.773), and 
+adding routine laboratory markers (triglycerides, HDL cholesterol, eGFR, and ALT) yielded only a negligible improvement (AUC 0.776; ΔAUC = 0.003). 
+Calibration, overall accuracy, and sensitivity/specificity were nearly identical between models. These findings support the use of non-invasive, questionnaire- 
+and measurement-based risk tools to identify individuals who should undergo confirmatory blood testing, rather than requiring laboratory data for initial screening.
+External validation is needed before such a tool could be applied in practice.
