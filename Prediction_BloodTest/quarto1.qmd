@@ -1,0 +1,392 @@
+---
+title: "Can we screen for diabetes without a blood test?"
+format:
+  html:
+    embed-resources: true
+editor: visual
+---
+
+## Quarto
+
+Hello, in this project I utilized logistic regression in an attempt to see if I can screen for diabetes without a blood test. A secondary analysis was conducted with splines placed on bmi and age. In accordance with my intentions to improve the readability of my projects, I will explain certain aspects of the project that may be confusing to those without a statistical background. Thanks for stopping by!
+
+## Running Code
+
+Packages are add-ons to R that provide ready-made tools. Loading them at the start makes those tools available, for example for reading data, plotting missing values and building models.
+
+Initializing statistical packages
+
+```{r}
+library(tidyverse)
+library(readr)
+library(naniar)
+library(visdat)	
+library(tidymodels)
+library(pROC)
+library(splines)
+```
+
+## Read Data
+
+Here the dataset is loaded and only the variables (pieces of information about each person) needed for the models are kept. People with no recorded diabetes result are removed, because the model can't learn from someone whose outcome is unknown.
+
+Read dataset & select covariates(variables) for model
+
+```{r}
+df <- read_csv("diabetes_large_dataset.csv")
+
+glimpse(df)
+
+df1 <- df |> 
+  select(age,sex,bmi,waist_circumference_cm,family_history_diabetes,physical_activity_level,diet_quality_score,
+         sleep_quality,smoking_status,alcohol_use,income_level,food_access_score,walkability_score,gestational_diabetes_history,
+         pcos_status, hdl_mg_dl,triglycerides_mg_dl,alt_u_l,egfr_ml_min_1_73m2, diabetes_status) |> 
+  drop_na(diabetes_status)
+
+```
+
+## Missingness prior to imputation
+
+Imputation means filling in missing information with a reasonable estimate, such as the typical value for that variable, so that people with some missing data can still be included in the analysis.
+
+Missingness prior to imputation
+
+```{r}
+df1 |>	
+  summarise(across(	
+    everything(),	
+    ~ mean(is.na(.)) * 100	
+  )) |>	
+  tidyr::pivot_longer(	
+    cols = everything(),	
+    names_to = "variable",	
+    values_to = "percent_missing"	
+  ) |>	
+  arrange(desc(percent_missing)) |> 
+  print(n=Inf)
+```
+
+**What this means:** This table lists the percentage of people missing each piece of information, from most to least. Variables near the top had many values filled in during imputation, so results for them should be treated with more caution. Variables at 0% are complete.
+
+Missingness prior to imputation: lollipop chart
+
+Before filling anything in, it's important to see how much information is missing for each variable. The table shows the percentage missing, and the lollipop chart shows the number missing, with longer lines meaning more missing data
+
+```{r}
+gg_miss_var(df1)		
+```
+
+**What this means:** This chart shows the same information as the table. Longer lines mean more people are missing that variable, and a dot at zero means nothing is missing.
+
+## Preprocessing
+
+Preprocessing is the process of getting the data ready before building a model: choosing which information to use, fixing or filling in missing values, and converting the data into a form the model can work with.
+
+Some variables are categories rather than measurements, such as sex or smoking status. Even when categories are stored as numbers (like 0 and 1), they aren't amounts. Converting them to "factors" tells R to treat them as groups, not as numbers to add or average.
+
+Categorical variables -\> Factors
+
+```{r}
+
+df1 <- df1 |>
+  mutate(across(c(diabetes_status, sex, smoking_status,family_history_diabetes,
+                  sleep_quality,income_level,gestational_diabetes_history,pcos_status,
+                  alcohol_use, physical_activity_level), as.factor))
+```
+
+The data are randomly split into two groups: 70% to train (build) the models and 30% to test them. Testing on people the model has never seen shows how well it would work on new patients. The split keeps the share of people with diabetes the same in both groups, and `set.seed()` makes the random split repeatable.
+
+Create training/test datasets
+
+```{r}
+#split datasets
+
+set.seed(123)
+split <- initial_split(df1, prop = 0.7, strata = diabetes_status)
+train <- training(split)
+test  <- testing(split)
+```
+
+Imputation: based on mode (categorical) & median (numerical)
+
+```{r}
+rec <- recipe(diabetes_status ~ ., data = train) |>
+  step_impute_median(all_numeric_predictors()) |>    
+  step_impute_mode(all_nominal_predictors())        
+```
+
+A "recipe" is a list of preparation steps. Prepping it calculates the fill-in values (medians and most common categories) from the training data only. Applying ("baking") it fills in the missing values in both the training and test data using those same values, so the test data never influences the preparation.
+
+Prep recipe
+
+```{r}
+rec_prep <- prep(rec, training = train)
+```
+
+Apply imputation
+
+```{r}
+train_imp <- bake(rec_prep, new_data = train)
+test_imp  <- bake(rec_prep, new_data = test)
+```
+
+Validation: should be zero
+
+```{r}
+colSums(is.na(train_imp))
+colSums(is.na(test_imp))    
+```
+
+**What this means:** Every column should show 0. That confirms all missing values were filled in before building the models.
+
+## Model training
+
+```{r}
+levels(train_imp$diabetes_status)
+```
+
+**What this means:** This should show two groups, 0 (no diabetes) and 1 (diabetes). The models predict the chance of being in group 1.
+
+Logistic regression estimates each person's chance of having diabetes based on several characteristics at once. Model 1 uses only information you could collect **without a blood test**: age, sex, BMI, waist size, smoking, alcohol, physical activity and diet.
+
+Model 1
+
+```{r}
+model1 <- glm(diabetes_status ~ age + sex + bmi + smoking_status +
+                alcohol_use + waist_circumference_cm + physical_activity_level + diet_quality_score,
+              data = train_imp, family = binomial)
+
+summary(model1)
+
+```
+
+**What this means:** In the "Estimate" column, positive numbers mean a characteristic is linked to a higher chance of diabetes and negative numbers to a lower chance. A p-value (the "Pr(\>\|z\|)" column) below 0.05 means that link is unlikely to be due to chance.
+
+Model 2 uses everything in Model 1 plus four **blood test results** (triglycerides, HDL cholesterol, eGFR for kidney function and ALT for liver function). Comparing the two models shows how much the blood tests add.
+
+Triglycerides and ALT are log-transformed: a few people have very high values, and the log scale stops those extreme values from having too much influence.
+
+Model 2
+
+```{r}
+model2 <- glm(diabetes_status ~ age + sex + bmi + smoking_status +
+                alcohol_use + physical_activity_level + diet_quality_score +
+                waist_circumference_cm +  log(triglycerides_mg_dl) + hdl_mg_dl +
+                egfr_ml_min_1_73m2 + log(alt_u_l),
+              data = train_imp, family = binomial)
+
+summary(model2)
+```
+
+**What this means:** This table is read the same way as Model 1's. It also shows whether each blood test is linked to diabetes after accounting for the non-blood-test information.
+
+Each model is used to estimate the chance of diabetes for every person in the test group, between 0 (no chance) and 1 (certain).
+
+Predictions on test set
+
+```{r}
+test_imp <- test_imp |>
+  mutate(p1 = predict(model1, newdata = test_imp, type = "response"),
+         p2 = predict(model2, newdata = test_imp, type = "response"),
+         y  = as.integer(as.character(diabetes_status))) 
+```
+
+AUC measures how well a model tells people with and without diabetes apart. 0.5 is a coin flip and 1 is perfect. DeLong's test checks whether the difference between the two models is real or just chance.
+
+AUC
+
+```{r}
+
+roc1 <- roc(test_imp$diabetes_status, test_imp$p1)
+roc2 <- roc(test_imp$diabetes_status, test_imp$p2)
+auc(roc1); ci.auc(roc1)
+auc(roc2); ci.auc(roc2)
+roc.test(roc1, roc2) ### model 2 is slightly better
+```
+
+**What this means:** Each AUC shows how well a model separates people with and without diabetes: 0.5 is a coin flip, around 0.7 to 0.8 is moderate, and above 0.8 is good. If the two AUCs are close, the blood tests add little. A small p-value means the difference is real, but with a large dataset even a tiny difference can be "significant," so the size of the difference matters more.
+
+Shows the trade-off between catching cases and avoiding false alarms. Curves closer to the top-left are better, and the dashed line is random guessing.
+
+Roc curves on one plot
+
+```{r}
+ggroc(list(`Model 1` = roc1, `Model 2` = roc2)) +
+  geom_abline(slope = 1, intercept = 1, linetype = "dashed")
+```
+
+**What this means:** The higher and further toward the top-left a curve sits, the better the model. If the two curves nearly overlap, the blood tests barely improve screening. Both curves should sit well above the dashed line, which represents guessing.
+
+Checks whether predicted chances match reality. If a group is predicted at 30% risk, about 30% should actually have diabetes. Points near the dashed line mean accurate predictions.
+
+Calibrations
+
+Model 1
+
+```{r}
+test_imp |>
+  mutate(decile = ntile(p1, 10)) |>
+  group_by(decile) |>
+  summarise(predicted = mean(p1), observed = mean(y)) |>
+  ggplot(aes(predicted, observed)) + geom_point() +
+  geom_abline(linetype = "dashed")
+```
+
+**What this means:** Each point is a group of people with similar predicted risk. If a point sits on the dashed line, the predicted chance matched how often diabetes actually occurred. Points above the line mean the model underestimated risk for that group, and points below mean it overestimated.
+
+Model 2
+
+```{r}
+test_imp |>
+  mutate(decile = ntile(p2, 10)) |>
+  group_by(decile) |>
+  summarise(predicted = mean(p2), observed = mean(y)) |>
+  ggplot(aes(predicted, observed)) + geom_point() +
+  geom_abline(linetype = "dashed")
+```
+
+**What this means:** This is read the same way as Model 1's plot. If the two plots look alike, adding blood tests did not change how accurate the predicted chances are.
+
+Brier score: How far predictions are from what actually happened. Lower is better.
+
+Brier score model 1
+
+```{r}
+mean((test_imp$p1 - test_imp$y)^2)       
+
+```
+
+Brier score model 2
+
+```{r}
+mean((test_imp$p2 - test_imp$y)^2)       
+```
+
+(No skill) baseline is the score from giving everyone the same guess, the overall diabetes rate. A useful model should beat it.
+
+(No skill) baseline
+
+```{r}
+mean(test_imp$y) * (1 - mean(test_imp$y))
+```
+
+**What this means:** This is the score you would get by guessing the overall diabetes rate for everyone. Each model's Brier score should be clearly lower than this number. The bigger the gap, the more the model improves on simple guessing. If the two models' scores are very close, the blood tests add little.
+
+Sensitivity is the share of people with diabetes the screen catches. Specificity is the share of people without diabetes it correctly clears. This finds the cutoff that balances the two.
+
+Sensitivity and specificity at the best threshold
+
+```{r}
+coords(roc1, "best", ret = c("threshold", "sensitivity", "specificity"))
+coords(roc2, "best", ret = c("threshold", "sensitivity", "specificity"))
+```
+
+**What this means:** Sensitivity is the share of people with diabetes the screen catches, and specificity is the share without diabetes it correctly clears. Higher is better for both. If the two models give similar numbers, the blood tests don't make the screen noticeably better at either job.
+
+The screening threshold: best specificity while catching at least 80% of cases model 1
+
+```{r}
+coords(roc1, "all", ret = c("threshold", "sensitivity", "specificity"), transpose = FALSE) |>
+  filter(sensitivity >= 0.80) |> slice_max(specificity, n = 1)
+```
+
+**What this means:** This shows how many people without diabetes are correctly cleared when the screen is set to catch at least 80% of cases. Everyone else without diabetes would be sent for a confirmatory blood test they don't need, so higher specificity means fewer unnecessary tests.
+
+Finds the cutoff that catches at least 80% of diabetes cases while wrongly flagging as few healthy people as possible.
+
+The screening threshold: best specificity while catching at least 80% of cases model 2
+
+```{r}
+coords(roc2, x = 0.80, input = "sensitivity", ret = c("threshold", "specificity"))
+
+```
+
+**What this means:** This is the same measure for Model 2. If it's close to Model 1's, the blood tests barely reduce the number of false alarms.
+
+## Spline
+
+Age and BMI were modeled using natural cubic splines (3 degrees of freedom) because their relationships with diabetes risk are unlikely to be linear. For example, risk may rise slowly at lower BMI values and more steeply at higher ones. Splines let the model capture this curvature without assuming a constant effect across the full range, while the limited degrees of freedom keep the curves smooth and reduce the risk of over fitting.
+
+The same models, but age and BMI can have curved effects instead of straight-line ones.
+
+Model 1 (spline)
+
+```{r}
+model1_s <- glm(diabetes_status ~ ns(age, df = 3) + ns(bmi, df = 3) + sex + smoking_status + alcohol_use + waist_circumference_cm + physical_activity_level + diet_quality_score, data = train_imp, family = binomial)
+
+```
+
+Model 2 (spline)
+
+```{r}
+model2_s <- glm(diabetes_status ~ ns(age, df = 3) + ns(bmi, df = 3) + sex + smoking_status + alcohol_use + waist_circumference_cm + physical_activity_level + diet_quality_score + log(triglycerides_mg_dl) + hdl_mg_dl + egfr_ml_min_1_73m2 + log(alt_u_l), data = train_imp, family = binomial)
+```
+
+Predict on test set (spline)
+
+```{r}
+test_imp <- test_imp |>
+  mutate(p1s = predict(model1_s, newdata = test_imp, type = "response"),
+         p2s = predict(model2_s, newdata = test_imp, type = "response"))
+```
+
+AUC
+
+Model 1(splines)
+
+```{r}
+roc1s <- roc(test_imp$diabetes_status, test_imp$p1s)
+auc(roc1s); ci.auc(roc1s)
+```
+
+**What this means:** Compare this AUC with Model 1's AUC without splines. If it's about the same, allowing curved effects for age and BMI didn't improve the model's ability to separate people with and without diabetes.
+
+Model 2(splines)
+
+```{r}
+roc2s <- roc(test_imp$diabetes_status, test_imp$p2s)
+
+auc(roc2s); ci.auc(roc2s)
+```
+
+**What this means:** Compare this with Model 2's AUC without splines, and with Model 1's spline AUC above. Close numbers mean splines (and blood tests) changed little.
+
+Brier score
+
+Model 1(splines)
+
+```{r}
+mean((test_imp$p1s - test_imp$y)^2)  
+```
+
+Model 2(splines)
+
+```{r}
+mean((test_imp$p2s - test_imp$y)^2)   
+```
+
+**What this means:** Compare these Brier scores with the ones from the models without splines. Lower is better, so a smaller number means splines made the predictions a little more accurate.
+
+Compares Model 2's accuracy with and without splines. The line closer to the dashed diagonal is better calibrated.
+
+Calibration before/after spline
+
+```{r}
+bind_rows(
+  test_imp |> mutate(decile = ntile(p2, 10)) |> group_by(decile) |>
+    summarise(predicted = mean(p2), observed = mean(y)) |> mutate(model = "Model 2 (linear)"),
+  test_imp |> mutate(decile = ntile(p2s, 10)) |> group_by(decile) |>
+    summarise(predicted = mean(p2s), observed = mean(y)) |> mutate(model = "Model 2 (splines)")
+) |>
+  ggplot(aes(predicted, observed, color = model)) +
+  geom_point(size = 2) + geom_line() +
+  geom_abline(linetype = "dashed") +
+  coord_equal(xlim = c(0, 1), ylim = c(0, 1)) +
+  labs(x = "Predicted probability", y = "Observed proportion", color = NULL)
+```
+
+**What this means:** The line closer to the dashed diagonal has more accurate predicted chances. If the two lines nearly overlap, splines made little difference. If the spline line is closer to the diagonal, splines helped.
+
+## Results
+
+This analysis suggests that diabetes risk can be screened effectively without a blood test. A model using only demographic, lifestyle, and anthropometric information achieved moderate discrimination (AUC 0.773), and adding routine laboratory markers (triglycerides, HDL cholesterol, eGFR, and ALT) yielded only a negligible improvement (AUC 0.776; ΔAUC = 0.003). Calibration, overall accuracy, and sensitivity/specificity were nearly identical between models. These findings support the use of non-invasive, questionnaire- and measurement-based risk tools to identify individuals who should undergo confirmatory blood testing, rather than requiring laboratory data for initial screening. External validation is needed before such a tool could be applied in practice.
